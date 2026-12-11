@@ -1,11 +1,12 @@
 """Exercise the closed-month service with synthetic hourly Recorder rows.
 
-Home Assistant dispatches real service calls. Recorder, PDF, disk and SMTP are
-replaced at their boundaries. Run with unittest discover -s tests -p
- test_monthly_billing.py -v. No Home Assistant installation is contacted.
+Home Assistant dispatches real service calls and validates the Recorder metadata
+lookup. The hourly rows, PDF, disk and SMTP use synthetic fixtures. Run
+unittest discover -s tests -p test_monthly_billing.py -v in the test environment.
 """
 
 import asyncio
+from contextlib import nullcontext
 import datetime as dt
 from copy import deepcopy
 from functools import partial
@@ -18,6 +19,10 @@ from zoneinfo import ZoneInfo
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.recorder import DATA_INSTANCE
+from homeassistant.components.recorder.table_managers.statistics_meta import (
+    StatisticsMetaManager,
+)
 
 from custom_components import wallbox_billing as billing
 
@@ -102,7 +107,7 @@ class MonthlyBillingTests(unittest.IsolatedAsyncioTestCase):
         async def query(fn, *args):
             if isinstance(fn, partial):
                 self.assertEqual(fn.func.__name__, "get_metadata")
-                return {"sensor.test_meter": (1, {"unit_of_measurement": "kWh"})}
+                return fn(*args)
             hass, start, end, ids, period, units, types = args
             self.assertEqual(
                 (ids, period, units, types),
@@ -117,10 +122,17 @@ class MonthlyBillingTests(unittest.IsolatedAsyncioTestCase):
         self.recorder = SimpleNamespace(
             async_add_executor_job=AsyncMock(side_effect=query)
         )
+        # Use the real metadata API and a cached synthetic result, just as a
+        # running Recorder would. Incompatible filters fail before cache access.
+        manager = StatisticsMetaManager(self.recorder)
+        self.statistic_metadata = {"has_sum": True, "unit_of_measurement": "kWh"}
+        manager._stat_id_to_id_meta["sensor.test_meter"] = (1, self.statistic_metadata)
+        self.recorder.statistics_meta_manager = manager
+        self.hass.data[DATA_INSTANCE] = self.recorder
         self.enterContext(
             patch(
-                "homeassistant.components.recorder.get_instance",
-                return_value=self.recorder,
+                "homeassistant.components.recorder.statistics.session_scope",
+                side_effect=lambda **kwargs: nullcontext(),
             )
         )
         self.enterContext(
@@ -214,6 +226,13 @@ class MonthlyBillingTests(unittest.IsolatedAsyncioTestCase):
             await self.monthly(preview=False)
         self.mail.assert_not_called()
         self.store.async_save.assert_not_awaited()
+
+    async def test_recorder_energy_statistics_must_record_cumulative_readings(self):
+        self.statistic_metadata["has_sum"] = False
+        with self.assertRaisesRegex(ServiceValidationError, "keine Energiestatistik"):
+            await self.monthly()
+        self.recorder.async_add_executor_job.assert_awaited_once()
+        self.mail.assert_not_called()
 
     async def test_missing_last_hour_does_not_estimate_from_adjacent_hours(self):
         self.rows.pop(self.november.astimezone(UTC) - HOUR)

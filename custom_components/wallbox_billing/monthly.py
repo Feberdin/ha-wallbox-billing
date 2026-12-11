@@ -218,13 +218,14 @@ async def _async_hourly_readings(hass, sensor_id, start, end, opening):
     )
     try:
         recorder = get_instance(hass)
+        # Recorder rejects combining statistic_ids with statistic_type. Fetch the
+        # selected sensor first, then verify that it has cumulative readings.
         metadata = await recorder.async_add_executor_job(
-            partial(
-                get_metadata, hass, statistic_ids={sensor_id}, statistic_type="sum"
-            ),
+            partial(get_metadata, hass, statistic_ids={sensor_id}),
         )
-        unit = metadata.get(sensor_id, (None, {}))[1].get("unit_of_measurement")
-        if unit not in EnergyConverter.VALID_UNITS:
+        meter_metadata = metadata.get(sensor_id, (None, {}))[1]
+        unit = meter_metadata.get("unit_of_measurement")
+        if not meter_metadata.get("has_sum") or unit not in EnergyConverter.VALID_UNITS:
             raise ServiceValidationError(
                 "Recorder hat keine Energiestatistik für den konfigurierten Wallbox-Sensor."
             )
