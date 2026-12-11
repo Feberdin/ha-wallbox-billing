@@ -2,6 +2,8 @@
 
 fpdf2 is imported lazily inside generate_invoice_pdf() so that the integration
 package can be loaded by Home Assistant even before fpdf2 is installed.
+Inputs are the billing period, meter readings and optional exact timestamps.
+Output is PDF bytes. Inspect the PDF smoke test when layout or labels change.
 """
 
 from __future__ import annotations
@@ -42,6 +44,9 @@ def generate_invoice_pdf(
     price_per_kwh: float,
     start_datetime: datetime.datetime | None = None,
     daily_data: list[tuple[datetime.date, float | None]] | None = None,
+    *,
+    end_datetime: datetime.datetime | None = None,
+    reading_source: str | None = None,
 ) -> bytes:
     """Generate a PDF invoice and return it as bytes.
 
@@ -56,6 +61,11 @@ def generate_invoice_pdf(
     daily_data:
         Liste von (date, kwh) für jeden Kalendertag im Abrechnungszeitraum.
         Falls übergeben, wird eine zweite Seite mit Tagesübersicht erzeugt.
+    end_datetime:
+        Historischer Zählerstand zur lokalen Monatsgrenze. Bei manueller
+        Abrechnung ohne historischen Endzeitpunkt gilt der Ausführungszeitpunkt.
+    reading_source:
+        Herkunft des historischen Zählerstands für den Empfänger der Rechnung.
     """
     try:
         from fpdf import FPDF  # noqa: PLC0415
@@ -69,8 +79,11 @@ def generate_invoice_pdf(
 
     consumption = reading_current - reading_previous
     total_cost = consumption * price_per_kwh
-    today_str = _fmt_date(period_to)
-    now_str = datetime.datetime.now().strftime("%d.%m.%Y %H:%M Uhr")
+    generated_at = datetime.datetime.now(
+        tz=end_datetime.tzinfo if end_datetime else None
+    )
+    today_str = _fmt_date(generated_at.date() if end_datetime else period_to)
+    now_str = _fmt_datetime(generated_at)
 
     class _InvoicePDF(FPDF):
         def header(self) -> None:
@@ -157,7 +170,11 @@ def generate_invoice_pdf(
     else:
         begin_label = f"Zaehlerstand Beginn ({_fmt_date(period_from)})"
 
-    end_label = f"Zaehlerstand Ende ({_fmt_datetime(datetime.datetime.now())})"
+    end_label = f"Zaehlerstand Ende ({_fmt_datetime(end_datetime or generated_at)})"
+    if reading_source:
+        pdf.set_font("Helvetica", "", 10)
+        pdf.multi_cell(0, 6, f"Grundlage: {reading_source}")
+        pdf.ln(2)
 
     # Table header
     pdf.set_font("Helvetica", "B", 10)

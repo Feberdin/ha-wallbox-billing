@@ -1,8 +1,8 @@
 """Wallbox Billing: validated invoices and auditable baseline corrections.
 
-Inputs are HA sensor readings and explicit service fields. Corrections persist
-before refreshing entities and never send mail. Debug via wallbox_billing logs;
-do not log configuration dictionaries, which contain SMTP credentials.
+Inputs are HA sensor readings, Recorder history and explicit service fields.
+Corrections persist before refreshing entities and never send mail. Debug via
+wallbox_billing logs; configuration dictionaries contain SMTP credentials.
 """
 
 from __future__ import annotations
@@ -54,6 +54,11 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
+from .monthly import (
+    SERVICE_SEND_MONTHLY_INVOICE,
+    async_register_monthly_service,
+    require_resolved_monthly_delivery,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,7 +69,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Wallbox Billing from a config entry."""
     hass.data.setdefault(DOMAIN, {})
 
-    store = Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}_{entry.entry_id}")
+    # Monthly sends need to persist their delivery reservation across restarts.
+    store = Store(
+        hass, STORAGE_VERSION, f"{STORAGE_KEY}_{entry.entry_id}", atomic_writes=True
+    )
     stored = await store.async_load() or {}
 
     hass.data[DOMAIN][entry.entry_id] = {
@@ -109,6 +117,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(
         DOMAIN, SERVICE_SEND_SAMPLE_PDF, _handle_send_sample_pdf, schema=vol.Schema({})
     )
+    async_register_monthly_service(hass)
 
     return True
 
@@ -118,6 +127,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         hass.data[DOMAIN].pop(entry.entry_id, None)
+        if not hass.data[DOMAIN] and hass.services.has_service(
+            DOMAIN, SERVICE_SEND_MONTHLY_INVOICE
+        ):
+            hass.services.async_remove(DOMAIN, SERVICE_SEND_MONTHLY_INVOICE)
     return unloaded
 
 
@@ -282,6 +295,8 @@ async def _async_send_invoice_locked(
     data = hass.data[DOMAIN][entry.entry_id]
     cfg = data["config"]
     stored = data["stored"]
+    if not test_mode:
+        require_resolved_monthly_delivery(stored)
 
     sensor_id = cfg[CONF_ENERGY_SENSOR]
     state = hass.states.get(sensor_id)
@@ -616,6 +631,7 @@ async def _async_correct_last_reading(hass: HomeAssistant, call: ServiceCall) ->
         raise ServiceValidationError("Wallbox-Eintrag nicht geladen. entry_id prüfen.")
     async with data["lock"]:
         stored = data["stored"]
+        require_resolved_monthly_delivery(stored)
         previous = stored.get("last_reading")
         corrected = call.data["corrected_reading"]
         expected = call.data["expected_last_reading"]
@@ -703,8 +719,8 @@ def _send_email_sync(
     body_html: str,
     pdf_bytes: bytes,
     filename: str,
-) -> None:
-    """Blocking SMTP send – runs in executor."""
+) -> dict[str, tuple[int, bytes]]:
+    """Blocking SMTP send in executor, returning partial recipient refusals."""
     msg = MIMEMultipart("mixed")
     msg["From"] = smtp_cfg["from_email"]
     msg["To"] = ", ".join(to_emails)
@@ -716,15 +732,12 @@ def _send_email_sync(
     attachment.add_header("Content-Disposition", "attachment", filename=filename)
     msg.attach(attachment)
 
-    if smtp_cfg["use_ssl"]:
-        server = smtplib.SMTP_SSL(smtp_cfg["host"], smtp_cfg["port"], timeout=30)
-    else:
-        server = smtplib.SMTP(smtp_cfg["host"], smtp_cfg["port"], timeout=30)
-        if smtp_cfg["use_tls"]:
+    connection = smtplib.SMTP_SSL if smtp_cfg["use_ssl"] else smtplib.SMTP
+    with connection(smtp_cfg["host"], smtp_cfg["port"], timeout=30) as server:
+        if not smtp_cfg["use_ssl"] and smtp_cfg["use_tls"]:
             server.starttls()
-
-    if smtp_cfg["username"]:
-        server.login(smtp_cfg["username"], smtp_cfg["password"])
-
-    server.send_message(msg, from_addr=smtp_cfg["from_email"], to_addrs=to_emails)
-    server.quit()
+        if smtp_cfg["username"]:
+            server.login(smtp_cfg["username"], smtp_cfg["password"])
+        return server.send_message(
+            msg, from_addr=smtp_cfg["from_email"], to_addrs=to_emails
+        )

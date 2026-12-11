@@ -1,3 +1,5 @@
+# Actions for manual invoices, closed months, test mail and baseline corrections.
+# Check action errors and the wallbox_billing logger from Developer Tools and Logs.
 send_invoice:
   name: Wallbox-Rechnung erstellen & senden
   description: >
@@ -24,6 +26,38 @@ send_invoice:
         Systemdatum verwendet.
       required: false
       example: "2026-08-01"
+
+send_monthly_invoice:
+  name: Abgeschlossenen Wallbox-Monat abrechnen
+  description: >
+    Für Administratoren. Verwendet den gespeicherten Abrechnungsstart und den
+    elektronischen Wallbox-Zählerstand zum Monatswechsel aus dem Recorder.
+    Erstellt standardmäßig eine Vorschau mit Zeitraum, kWh und Betrag.
+  fields:
+    entry_id:
+      name: Integrationseintrag
+      description: Bei mehreren Wallbox-Abrechnungen den gewünschten Eintrag auswählen.
+      selector:
+        config_entry:
+          integration: wallbox_billing
+    invoice_month:
+      name: Abrechnungsmonat
+      description: Format YYYY-MM. Leer wählt den ältesten offenen abgeschlossenen Monat.
+      example: "2025-11"
+      selector:
+        text:
+    preview:
+      name: Vorschau ohne Versand
+      description: Zeigt die Abrechnungswerte in der Aktionsantwort.
+      default: true
+      selector:
+        boolean:
+    allow_send:
+      name: E-Mail-Versand erlauben
+      description: Für den Versand gemeinsam mit deaktivierter Vorschau setzen.
+      default: false
+      selector:
+        boolean:
 
 send_test_invoice:
   name: Wallbox Test-Rechnung senden

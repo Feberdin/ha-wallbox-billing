@@ -51,7 +51,8 @@ Die Integration erstellt ein professionelles **PDF-Dokument** mit allen relevant
   - Gesamtbetrag in EUR
   - **Optionale 2. Seite** mit Tagesübersicht (kWh und EUR pro Tag, Plausibilitätsprüfung)
 - Versand per **E-Mail** (SMTP) mit PDF als Anhang und HTML-Zusammenfassung im E-Mail-Text
-- **Monatliche Automation** möglich (Service `wallbox_billing.send_invoice`)
+- **Monatliche Automation** mit dem historischen Zählerstand zur Monatsgrenze
+  (Aktion `wallbox_billing.send_monthly_invoice`)
 - **3 Buttons**: Abrechnung senden, Test-Rechnung (kein State-Update), Beispiel-PDF
 - **4 Sensoren** für aktuellen Verbrauch, Kosten, letztes Abrechnungsdatum und Zählerstand
 - Alle Einstellungen jederzeit über die HA-Oberfläche änderbar
@@ -267,26 +268,49 @@ Google lässt für externe Apps wie Home Assistant kein normales Google-Passwort
 
 ### Monatlicher automatischer Versand
 
-Diese Automation sendet die Abrechnung automatisch am **1. jeden Monats um 08:00 Uhr**.
+Diese Automation sendet am **1. jeden Monats um 08:00 Uhr** die Rechnung für
+den ältesten offenen, abgeschlossenen Monat. Sie verwendet den gespeicherten
+Abrechnungsstart und den elektronischen Zählerstand aus der letzten
+vollständigen Recorder-Stunde vor dem lokalen Monatswechsel. Home Assistant
+muss für den konfigurierten Wallbox-Energiesensor fortlaufende
+Langzeitstatistiken führen.
 
-**Einrichten:** Einstellungen → Automationen → **+ Neu erstellen** → oben rechts **YAML bearbeiten** → folgenden Code einfügen:
+Öffne vor dem Aktivieren **Entwicklerwerkzeuge → Aktionen** und rufe die
+Vorschau auf. Die Antwort zeigt Zeitraum, Zählerstände, Verbrauch und Betrag.
+Ohne `invoice_month` ermittelt die Integration den ältesten offenen Monat.
+
+```yaml
+action: wallbox_billing.send_monthly_invoice
+data:
+  preview: true
+```
+
+Lege anschließend unter **Einstellungen → Automationen** eine neue Automation
+an und füge diesen Ausschnitt über **YAML bearbeiten** ein.
 
 ```yaml
 alias: "Wallbox Abrechnung – Monatlich senden"
-description: "Erstellt und sendet am 1. jeden Monats die Wallbox-Abrechnung per E-Mail"
-trigger:
-  - platform: time
+description: "Versendet einen abgeschlossenen Monat aus der elektronischen Zählerhistorie"
+triggers:
+  - trigger: time
     at: "08:00:00"
-condition:
+conditions:
   - condition: template
     value_template: "{{ now().day == 1 }}"
-action:
-  - service: wallbox_billing.send_invoice
-    data: {}
+actions:
+  - action: wallbox_billing.send_monthly_invoice
+    data:
+      preview: false
+      allow_send: true
+    response_variable: abrechnung
+  - condition: template
+    value_template: "{{ abrechnung.status == 'sent' }}"
 mode: single
 ```
 
-> **Tipp:** Die Uhrzeit (`08:00:00`) kann beliebig angepasst werden.
+Zum Nachholen kannst du `invoice_month` im Format `YYYY-MM` angeben. Arbeite
+offene Monate der Reihe nach ab. Bei mehreren Wallbox-Abrechnungen wähle den
+gewünschten Integrationseintrag über `entry_id`.
 
 ---
 
@@ -339,11 +363,14 @@ In Home Assistant erscheint nach der Einrichtung das Gerät **„Wallbox Abrechn
 
 | Button | Funktion |
 |--------|----------|
-| **Rechnung erstellen & senden** | Erstellt die PDF mit echten aktuellen Werten und sendet sie per E-Mail. Speichert anschließend den aktuellen Zählerstand als neuen Startwert. |
+| **Rechnung erstellen & senden** | Für eine aktuelle Rechnung den physischen Zählerstand ablesen und in der Aktion `wallbox_billing.send_invoice` als `confirmed_meter_reading` angeben. |
 | **Test-Rechnung senden** | Erstellt und sendet die PDF mit echten Werten (Subject: „TEST: …"), **ohne** Zählerstand oder Datum zu ändern. Ideal zum Testen der E-Mail-Zustellung und des PDF-Layouts. |
 | **Beispiel-PDF senden** | Generiert eine PDF mit Dummy-Daten (Max Mustermann, fiktive Verbrauchswerte) und sendet sie an die konfigurierte E-Mail. Nützlich zur Überprüfung des PDF-Layouts ohne echte Daten. |
 
-> **Wichtig:** Nach dem echten Versand (Button oder Automation) wird der aktuelle Zählerstand automatisch als neuer Startwert für den nächsten Abrechnungszeitraum gespeichert. Test- und Beispiel-Buttons ändern keine Werte.
+Nach erfolgreichem Versand verwendet der nächste Abrechnungszeitraum den
+bestätigten Zählerstand des manuellen Versands beziehungsweise den historischen
+Monatsendstand der Automation. Test- und Beispielversand verändern den
+Abrechnungsstand nicht.
 
 ---
 
@@ -429,6 +456,7 @@ Keine API-, OTA-, WLAN- oder SMTP-Werte in Logs, Issues oder Screenshots kopiere
 
 ## Abrechnungssicherheit
 
-Der echte Rechnungsversand verlangt einen direkt abgelesenen, bestätigten
-Zählerstand. Details zu Korrekturen ohne E-Mail-Versand, Tests und Diagnose stehen
-in [BILLING_CORRECTIONS.md](docs/BILLING_CORRECTIONS.md).
+Der manuelle Rechnungsversand verlangt eine direkt abgelesene Bestätigung.
+Die Monatsautomation verwendet die elektronische Zählerhistorie und prüft
+fehlende oder rückläufige Stundenwerte vor dem Versand. Details zu Korrekturen,
+Versandfehlern und lokalen Tests stehen im [Abrechnungsleitfaden](docs/BILLING_CORRECTIONS.md).
